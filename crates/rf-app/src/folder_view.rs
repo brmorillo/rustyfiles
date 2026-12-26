@@ -2530,6 +2530,9 @@ pub struct FolderView {
     _slow_task: Option<Task<()>>,
     /// Where a left-button press started on a row (for drag-out detection).
     drag_origin: Option<RowPress>,
+    /// The last press on a row became a drag of the selection, not a click or a selection box (Linux: `internal_drag_paths`).
+    #[cfg(target_os = "linux")]
+    dragging_items: bool,
     /// Windows' own menu (Shift and a right click) is open over this list: the items' details cards are held back, as they are
     /// under our own menu (issue 310: the card of the item under the pointer stood behind that menu).
     pub(crate) native_menu: bool,
@@ -2997,6 +3000,8 @@ impl FolderView {
             net_place: Default::default(),
             _rename_sub: None,
             drag_origin: None,
+            #[cfg(target_os = "linux")]
+            dragging_items: false,
             native_menu: false,
             prepared_menu: None,
             prefetch_serial: 0,
@@ -8776,6 +8781,10 @@ impl FolderView {
         let from_rows = boxes_from_rows(self.view_mode, s.row_selection_box, s.details_box_in_columns);
         let band = row_press_band(self.view_mode, on_name || on_icon || on_text, was_selected, from_rows, plain);
         self.side_press = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.dragging_items = false;
+        }
         self.drag_origin = Some(RowPress { origin: ev.position, item: ei, open_on_release: plain && single && !second, on_release, band });
         // Explorer: a click on the name of the item that was already the only one selected
         // renames it, once the double-click time passes without a second click or a drag
@@ -9297,6 +9306,10 @@ impl FolderView {
             self.drag_origin = None;
             self.slow_click = None;
             self.hover_pick = None;
+            #[cfg(target_os = "linux")]
+            {
+                self.dragging_items = true;
+            }
             self.start_drag_out(grabbed, window, cx);
         }
     }
@@ -18357,9 +18370,10 @@ impl DragOut {
 
 #[cfg(target_os = "linux")]
 impl FolderView {
-    /// What a drag that started in this view carries; `None` while the press is still a click or draws a selection box.
+    /// What a drag that started in this view carries; `None` while the press is still a click or draws a selection box. Asked of the
+    /// press itself: a box is already gone when its release reaches the drop, so a box let go over the other pane moved its files there.
     fn internal_drag_paths(&self) -> Option<Vec<PathBuf>> {
-        if self.drag_origin.is_some() || self.marquee.is_some() {
+        if !self.dragging_items {
             return None;
         }
         let items: Vec<PathBuf> = self.acted_on().into_iter().filter_map(|i| self.path_of(i)).collect();
