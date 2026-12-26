@@ -15061,6 +15061,11 @@ impl Render for Workspace {
                 if !ev.modifiers.modified() {
                     this.recent_keys_let_go(window, cx);
                 }
+                // (the dragged file's label says Move or Copy by the held keys; it never has the focus, so it hears of them only here, #5326)
+                #[cfg(target_os = "linux")]
+                if cx.has_active_drag() {
+                    window.refresh();
+                }
             }))
             // (and on any click in the window: issue 80)
             .capture_any_mouse_down(cx.listener(|_, _: &MouseDownEvent, _, _| rf_win::dnd::sweep_drag_images()))

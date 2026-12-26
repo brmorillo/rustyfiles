@@ -18381,7 +18381,6 @@ impl Render for DragPill {
             crate::i18n::items(paths.len())
         };
         h_flex()
-            .on_modifiers_changed(|_, window, _| window.refresh())
             .px_2()
             .py_1()
             .gap_1p5()
