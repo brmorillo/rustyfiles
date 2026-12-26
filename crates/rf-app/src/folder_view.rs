@@ -18345,12 +18345,24 @@ pub(crate) struct DragOut(WeakEntity<FolderView>);
 #[cfg(target_os = "linux")]
 impl DragOut {
     pub(crate) fn paths(&self, cx: &App) -> Option<Vec<PathBuf>> {
-        let view = self.0.upgrade()?;
-        let v = view.read(cx);
-        if v.drag_origin.is_some() || v.marquee.is_some() {
+        self.0.upgrade()?.read(cx).internal_drag_paths()
+    }
+
+    /// [`DragOut::paths`] inside a listener of `this`: the dragged items may be its own, and GPUI panics when a view is read again
+    /// while it is being updated, so the first move of a drag inside a pane ended the program (#5326).
+    fn paths_in(&self, this: &FolderView, cx: &Context<FolderView>) -> Option<Vec<PathBuf>> {
+        if self.0.entity_id() == cx.entity_id() { this.internal_drag_paths() } else { self.paths(cx) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl FolderView {
+    /// What a drag that started in this view carries; `None` while the press is still a click or draws a selection box.
+    fn internal_drag_paths(&self) -> Option<Vec<PathBuf>> {
+        if self.drag_origin.is_some() || self.marquee.is_some() {
             return None;
         }
-        let items: Vec<PathBuf> = v.acted_on().into_iter().filter_map(|i| v.path_of(i)).collect();
+        let items: Vec<PathBuf> = self.acted_on().into_iter().filter_map(|i| self.path_of(i)).collect();
         (!items.is_empty()).then_some(items)
     }
 }
@@ -18508,7 +18520,7 @@ fn internal_item_drop(el: Stateful<Div>, _target: PathBuf, _is_dir: bool, _progr
 fn internal_pane_drop(el: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<Div> {
     el.on_drag_move::<DragOut>(cx.listener(|this, ev: &DragMoveEvent<DragOut>, window, cx| {
         if ev.bounds.contains(&ev.event.position)
-            && let Some(paths) = ev.drag(cx).paths(cx)
+            && let Some(paths) = ev.drag(cx).paths_in(this, cx)
             && let Some(dir) = this.current_dir()
         {
             show_drop_effect_with_keys(&paths, &dir, window.modifiers());
@@ -18518,7 +18530,7 @@ fn internal_pane_drop(el: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<D
         this.drag_edge = None;
         this.ring.end();
         if let Some(dir) = this.current_dir()
-            && let Some(paths) = d.paths(cx)
+            && let Some(paths) = d.paths_in(this, cx)
         {
             crate::workspace::drop_paths(paths, dir, window, cx);
         }
