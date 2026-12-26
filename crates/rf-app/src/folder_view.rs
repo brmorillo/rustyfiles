@@ -3669,7 +3669,6 @@ impl FolderView {
                     )
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
                     .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, is_dir, &p, Some(cx.entity().downgrade())))
-                    .map(|d| file_drag_source(d, cx))
                     .on_hover(cx.listener(move |this, on: &bool, window, cx| {
                         this.item_hover(vi, *on, window, cx);
                         if hover_select {
@@ -8580,7 +8579,6 @@ impl FolderView {
             )
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
             .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
-            .map(|d| file_drag_source(d, cx))
             // Settings → "Select files and folders on hover"; in a sliced row the tile's fill follows the whole tile.
             .on_hover(cx.listener(move |this, on: &bool, window, cx| {
                 let sliced = part.is_some();
@@ -9307,9 +9305,7 @@ impl FolderView {
             self.slow_click = None;
             self.hover_pick = None;
             #[cfg(target_os = "linux")]
-            {
-                self.dragging_items = true;
-            }
+            self.start_file_drag(window, cx);
             self.start_drag_out(grabbed, window, cx);
         }
     }
@@ -12362,7 +12358,6 @@ impl FolderView {
                     }),
                 )
                 .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
-                .map(|d| file_drag_source(d, cx))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let hit_name = this.hits_name(ei, ev.position);
                     let middle_up = cx.global::<crate::settings::Settings>().middle_click_up;
@@ -18332,26 +18327,7 @@ fn valid_item_drop(sources: &[PathBuf], target: &std::path::Path, is_dir: bool) 
     }
 }
 
-/// Linux: an item is a GPUI drag source for internal drags onto folders, panes, tabs, breadcrumbs,
-/// and sidebar rows (#5326). While the pointer is still under rustyfiles' 8 px drag threshold or
-/// drawing a selection box, [`DragOut::paths`] is `None` and the floating pill renders nothing.
-#[cfg(target_os = "linux")]
-fn file_drag_source(row: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<Div> {
-    let view = cx.entity().downgrade();
-    row.on_drag(DragOut(view), |d, _, _, cx| {
-        gpui_platform_windows::dnd_hint::clear();
-        cx.new(|_| DragPill(d.0.clone()))
-    })
-    // Taken by the compositor as `text/uri-list`, for the drop on another program (Wayland; rf-gpui has no outbound drag on X11 yet).
-    .external_drag_payload(|d: &DragOut, _, cx| d.0.upgrade()?.read(cx).drag_out_payload())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn file_drag_source(row: Stateful<Div>, _cx: &Context<FolderView>) -> Stateful<Div> {
-    row
-}
-
-/// The GPUI drag payload of [`file_drag_source`]: the view whose selection it carries.
+/// What a drag of files carries inside the program on Linux (`FolderView::start_file_drag`): the view whose selection it is (#5326).
 #[cfg(target_os = "linux")]
 pub(crate) struct DragOut(WeakEntity<FolderView>);
 
@@ -18396,7 +18372,8 @@ impl Render for DragPill {
         let m = window.modifiers();
         let hint = gpui_platform_windows::dnd_hint::current();
         let (is_copy, cursor) = linux_drag_affordance(hint, m.control, m.shift);
-        window.set_window_cursor_style(cursor);
+        // (over another program only the name: what a drop does there is that program's to say, and "Move" was the last folder's here)
+        let outside = cx.is_drag_outside_its_window();
         let action = if is_copy { t!("Kopyala") } else { t!("Taşıma") };
         let label = if paths.len() == 1 {
             paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| paths[0].to_string_lossy().into_owned())
@@ -18415,15 +18392,19 @@ impl Render for DragPill {
             .shadow_md()
             .text_xs()
             .text_color(p.text)
-            .child(
-                div()
-                    .px_1()
-                    .rounded(px(3.))
-                    .bg(if is_copy { p.accent.opacity(0.22) } else { p.hover })
-                    .text_color(if is_copy { p.accent } else { p.text_secondary })
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(action),
-            )
+            .when(!outside, |d| {
+                // (GPUI takes a cursor only while painting; asked for in `render`, it ended a debug build on the first drag, #5326)
+                d.child(canvas(|_, _, _| {}, move |_, _, window, _| window.set_window_cursor_style(cursor)).absolute().size_0())
+                .child(
+                    div()
+                        .px_1()
+                        .rounded(px(3.))
+                        .bg(if is_copy { p.accent.opacity(0.22) } else { p.hover })
+                        .text_color(if is_copy { p.accent } else { p.text_secondary })
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(action),
+                )
+            })
             .child(label)
             .into_any_element()
     }
@@ -18575,6 +18556,26 @@ mod linux_drag_tests {
 
 #[cfg(target_os = "linux")]
 impl FolderView {
+    /// Starts the drag of the selection, once the press has become one (`on_drag_motion`). Not an `on_drag` on the items: that starts
+    /// after 2 px, and on Wayland the files are asked for right then, once (the compositor takes a drag only while the press that began
+    /// it is held), when the press may still be a click. It was told "nothing", and the drag never left the window (#3920).
+    fn start_file_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dragging_items = true;
+        gpui_platform_windows::dnd_hint::clear();
+        let view = cx.entity().downgrade();
+        let pill = cx.new(|_| DragPill(view.clone()));
+        let files = view.clone();
+        cx.start_drag(
+            window,
+            DragOut(view),
+            pill,
+            // (below and to the right of the pointer, which would otherwise cover the name)
+            point(px(-14.), px(-18.)),
+            // (asked after this mouse move was handled, when the view can be read again)
+            Some(Box::new(move |_, cx| files.upgrade()?.read(cx).drag_out_payload())),
+        );
+    }
+
     /// What a drag leaving the window gives the other program: the selection, once the press has become a drag of it (`start_drag_out`
     /// ran, so no press is pending, and it is no selection box). Nothing while the press may still be a click or draws a box.
     fn drag_out_payload(&self) -> Option<ExternalDragPayload> {
