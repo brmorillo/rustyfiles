@@ -2530,9 +2530,6 @@ pub struct FolderView {
     _slow_task: Option<Task<()>>,
     /// Where a left-button press started on a row (for drag-out detection).
     drag_origin: Option<RowPress>,
-    /// The last press on a row became a drag of the selection, not a click or a selection box (Linux: `internal_drag_paths`).
-    #[cfg(target_os = "linux")]
-    dragging_items: bool,
     /// Windows' own menu (Shift and a right click) is open over this list: the items' details cards are held back, as they are
     /// under our own menu (issue 310: the card of the item under the pointer stood behind that menu).
     pub(crate) native_menu: bool,
@@ -3000,8 +2997,6 @@ impl FolderView {
             net_place: Default::default(),
             _rename_sub: None,
             drag_origin: None,
-            #[cfg(target_os = "linux")]
-            dragging_items: false,
             native_menu: false,
             prepared_menu: None,
             prefetch_serial: 0,
@@ -8779,10 +8774,6 @@ impl FolderView {
         let from_rows = boxes_from_rows(self.view_mode, s.row_selection_box, s.details_box_in_columns);
         let band = row_press_band(self.view_mode, on_name || on_icon || on_text, was_selected, from_rows, plain);
         self.side_press = None;
-        #[cfg(target_os = "linux")]
-        {
-            self.dragging_items = false;
-        }
         self.drag_origin = Some(RowPress { origin: ev.position, item: ei, open_on_release: plain && single && !second, on_release, band });
         // Explorer: a click on the name of the item that was already the only one selected
         // renames it, once the double-click time passes without a second click or a drag
@@ -18327,47 +18318,27 @@ fn valid_item_drop(sources: &[PathBuf], target: &std::path::Path, is_dir: bool) 
     }
 }
 
-/// What a drag of files carries inside the program on Linux (`FolderView::start_file_drag`): the view whose selection it is (#5326).
+/// What a drag of files carries inside the program on Linux (`FolderView::start_file_drag`): the files as they were when it began, so
+/// a listing that changes meanwhile does not change what is dropped (#5326).
 #[cfg(target_os = "linux")]
-pub(crate) struct DragOut(WeakEntity<FolderView>);
+pub(crate) struct DragOut(std::sync::Arc<[PathBuf]>);
 
 #[cfg(target_os = "linux")]
 impl DragOut {
-    pub(crate) fn paths(&self, cx: &App) -> Option<Vec<PathBuf>> {
-        self.0.upgrade()?.read(cx).internal_drag_paths()
-    }
-
-    /// [`DragOut::paths`] inside a listener of `this`: the dragged items may be its own, and GPUI panics when a view is read again
-    /// while it is being updated, so the first move of a drag inside a pane ended the program (#5326).
-    fn paths_in(&self, this: &FolderView, cx: &Context<FolderView>) -> Option<Vec<PathBuf>> {
-        if self.0.entity_id() == cx.entity_id() { this.internal_drag_paths() } else { self.paths(cx) }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl FolderView {
-    /// What a drag that started in this view carries; `None` while the press is still a click or draws a selection box. Asked of the
-    /// press itself: a box is already gone when its release reaches the drop, so a box let go over the other pane moved its files there.
-    fn internal_drag_paths(&self) -> Option<Vec<PathBuf>> {
-        if !self.dragging_items {
-            return None;
-        }
-        let items: Vec<PathBuf> = self.acted_on().into_iter().filter_map(|i| self.path_of(i)).collect();
-        (!items.is_empty()).then_some(items)
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        &self.0
     }
 }
 
 /// Floating Linux drag indicator beside the pointer: hidden until the 8 px drag threshold is passed,
 /// then displays the live Move/Copy affordance and matching pointer cursor (`DragCopy` vs `ClosedHand`; #5326).
 #[cfg(target_os = "linux")]
-struct DragPill(WeakEntity<FolderView>);
+struct DragPill(std::sync::Arc<[PathBuf]>);
 
 #[cfg(target_os = "linux")]
 impl Render for DragPill {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(paths) = DragOut(self.0.clone()).paths(cx) else {
-            return div().into_any_element();
-        };
+        let paths = &self.0;
         let p = Palette::for_window(window);
         let m = window.modifiers();
         let hint = gpui_platform_windows::dnd_hint::current();
@@ -18433,28 +18404,24 @@ pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, dir: Path
     let over_dir = dir.clone();
     let move_dir = dir.clone();
     let can_dir = dir.clone();
-    el.drag_over::<DragOut>(move |s, d, _, cx| {
-        if d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &over_dir, true)) {
+    el.drag_over::<DragOut>(move |s, d, _, _| {
+        if valid_item_drop(d.paths(), &over_dir, true) {
             s.bg(bg).border_1().border_color(border)
         } else {
             s
         }
     })
     .on_drag_move::<DragOut>(move |ev, window, cx| {
-        if ev.bounds.contains(&ev.event.position)
-            && let Some(paths) = ev.drag(cx).paths(cx)
-        {
-            show_drop_effect_with_keys(&paths, &move_dir, window.modifiers());
+        if ev.bounds.contains(&ev.event.position) {
+            show_drop_effect_with_keys(ev.drag(cx).paths(), &move_dir, window.modifiers());
         }
     })
-    .can_drop(move |value, _, cx| {
+    .can_drop(move |value, _, _| {
         value.downcast_ref::<DragOut>()
-            .map_or(true, |d| d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &can_dir, true)))
+            .map_or(true, |d| valid_item_drop(d.paths(), &can_dir, true))
     })
     .on_drop(move |d: &DragOut, window, cx| {
-        if let Some(paths) = d.paths(cx) {
-            crate::workspace::drop_paths(paths, dir.clone(), window, cx);
-        }
+        crate::workspace::drop_paths(d.paths().to_vec(), dir.clone(), window, cx);
     })
 }
 
@@ -18468,35 +18435,41 @@ fn internal_item_drop(el: Stateful<Div>, target: PathBuf, is_dir: bool, program:
     let over_target = target.clone();
     let move_target = target.clone();
     let can_target = target.clone();
-    el.drag_over::<DragOut>(move |s, d, _, cx| {
-        if d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &over_target, is_dir)) {
+    el.drag_over::<DragOut>(move |s, d, _, _| {
+        if valid_item_drop(d.paths(), &over_target, is_dir) {
             s.bg(bg).border_1().border_color(border)
         } else {
             s
         }
     })
     .on_drag_move::<DragOut>(move |ev, window, cx| {
-        if ev.bounds.contains(&ev.event.position)
-            && let Some(paths) = ev.drag(cx).paths(cx)
-        {
+        if ev.bounds.contains(&ev.event.position) {
             if is_dir {
-                show_drop_effect_with_keys(&paths, &move_target, window.modifiers());
+                show_drop_effect_with_keys(ev.drag(cx).paths(), &move_target, window.modifiers());
             } else {
                 gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
             }
         }
     })
-    .can_drop(move |value, _, cx| {
+    .can_drop(move |value, _, _| {
         value.downcast_ref::<DragOut>()
-            .map_or(true, |d| d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &can_target, is_dir)))
+            .map_or(true, |d| valid_item_drop(d.paths(), &can_target, is_dir))
     })
     .on_drop(move |d: &DragOut, window, cx| {
-        let Some(paths) = d.paths(cx) else { return };
+        let paths = d.paths().to_vec();
         if !valid_item_drop(&paths, &target, is_dir) {
             return;
         }
         if is_dir {
             crate::workspace::drop_paths(paths, target.clone(), window, cx);
+        } else if crate::archive_view::dropped_from_inside(&paths) {
+            // (a program is given files it can open, not paths inside an archive)
+            let (target, window) = (target.clone(), window.window_handle());
+            crate::archive_view::extract_dropped(cx, paths, move |real, cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    if program { crate::ops::drop_on_program(target, real, window, cx) } else { crate::ops::drop_on_handler(target, real, window, cx) }
+                });
+            });
         } else if program {
             crate::ops::drop_on_program(target.clone(), paths, window, cx);
         } else {
@@ -18514,19 +18487,16 @@ fn internal_item_drop(el: Stateful<Div>, _target: PathBuf, _is_dir: bool, _progr
 fn internal_pane_drop(el: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<Div> {
     el.on_drag_move::<DragOut>(cx.listener(|this, ev: &DragMoveEvent<DragOut>, window, cx| {
         if ev.bounds.contains(&ev.event.position)
-            && let Some(paths) = ev.drag(cx).paths_in(this, cx)
             && let Some(dir) = this.current_dir()
         {
-            show_drop_effect_with_keys(&paths, &dir, window.modifiers());
+            show_drop_effect_with_keys(ev.drag(cx).paths(), &dir, window.modifiers());
         }
     }))
     .on_drop(cx.listener(|this, d: &DragOut, window, cx| {
         this.drag_edge = None;
         this.ring.end();
-        if let Some(dir) = this.current_dir()
-            && let Some(paths) = d.paths_in(this, cx)
-        {
-            crate::workspace::drop_paths(paths, dir, window, cx);
+        if let Some(dir) = this.current_dir() {
+            crate::workspace::drop_paths(d.paths().to_vec(), dir, window, cx);
         }
     }))
 }
@@ -18559,14 +18529,16 @@ impl FolderView {
     /// after 2 px, and on Wayland the files are asked for right then, once (the compositor takes a drag only while the press that began
     /// it is held), when the press may still be a click. It was told "nothing", and the drag never left the window (#3920).
     fn start_file_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dragging_items = true;
+        let paths: std::sync::Arc<[PathBuf]> = self.acted_on().into_iter().filter_map(|i| self.path_of(i)).collect();
+        if paths.is_empty() {
+            return;
+        }
         gpui_platform_windows::dnd_hint::clear();
-        let view = cx.entity().downgrade();
-        let pill = cx.new(|_| DragPill(view.clone()));
-        let files = view.clone();
+        let pill = cx.new(|_| DragPill(paths.clone()));
+        let files = cx.entity().downgrade();
         cx.start_drag(
             window,
-            DragOut(view),
+            DragOut(paths),
             pill,
             // (below and to the right of the pointer, which would otherwise cover the name)
             point(px(-14.), px(-18.)),
