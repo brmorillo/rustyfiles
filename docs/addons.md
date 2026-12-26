@@ -71,7 +71,9 @@ A program can be started without these too (from its own shortcut, or by Windows
 above the program's folder (`<add-ons folder>\look.json`), and use the system's theme when there is none.
 
 Before **Remove**, rustyfiles runs the program once with the entry's `uninstall` argument and waits for it (up to two minutes, so a
-UAC prompt can be answered), then ends whatever still runs from its folder and deletes the folder.
+UAC prompt can be answered), then ends whatever still runs from its folder and deletes the folder. On Linux those programs are asked
+to close first (`SIGTERM`) and ended by force after three seconds. They are found by the program file they run, so a script is not
+among them: what runs there is its interpreter.
 
 ## The look: `look.json`
 
