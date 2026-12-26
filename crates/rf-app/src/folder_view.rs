@@ -18347,6 +18347,11 @@ impl Render for DragPill {
         let (copies, cursor) = linux_drag_affordance(hint, m.control, m.shift);
         // (over another program only the name: what a drop does there is that program's to say, and "Move" was the last folder's here)
         let outside = cx.is_drag_outside_its_window();
+        // (files of an archive or a server are not given to other programs, so their drag stays this window's own when the pointer leaves
+        // it, and the label below the pointer left a strip of itself at the window's edge, #6452)
+        if !outside && !label_is_over_window(window.mouse_position(), window.viewport_size(), window.client_inset().unwrap_or_default()) {
+            return Empty.into_any_element();
+        }
         let label = if paths.len() == 1 {
             paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| paths[0].to_string_lossy().into_owned())
         } else {
@@ -18381,6 +18386,12 @@ impl Render for DragPill {
             .child(label)
             .into_any_element()
     }
+}
+
+/// Whether the pointer is over the window as it is seen: `inset` is the room its shadow takes inside `viewport`.
+#[cfg(target_os = "linux")]
+fn label_is_over_window(pointer: Point<Pixels>, viewport: Size<Pixels>, inset: Pixels) -> bool {
+    Bounds::new(Point::default(), viewport).inset(inset).contains(&pointer)
 }
 
 /// What the label of a Linux drag says (`Some(true)` a copy, `Some(false)` a move, `None` where a drop does nothing) and the cursor,
@@ -18488,6 +18499,18 @@ mod linux_drag_tests {
         assert_eq!(linux_drag_affordance(COPY_ONLY_ASKED, false, false).0, None);
         assert_eq!(linux_drag_affordance(COPY_ONLY_ASKED, false, true).0, None);
         assert_eq!(linux_drag_affordance(COPY_ONLY_ASKED, true, false), (Some(true), CursorStyle::DragCopy));
+    }
+
+    #[test]
+    fn the_label_is_not_drawn_with_the_pointer_outside_the_window() {
+        use super::label_is_over_window;
+        use gpui::{point, px, size};
+        let over = |x, y, inset| label_is_over_window(point(px(x), px(y)), size(px(800.), px(600.)), px(inset));
+        assert!(over(400., 5., 0.));
+        assert!(!over(400., -5., 0.), "just above");
+        assert!(!over(805., 300., 0.), "beside");
+        assert!(!over(400., 5., 10.), "on the shadow");
+        assert!(over(400., 15., 10.));
     }
 
     #[test]
