@@ -18344,10 +18344,9 @@ impl Render for DragPill {
         let p = Palette::for_window(window);
         let m = window.modifiers();
         let hint = gpui_platform_windows::dnd_hint::current();
-        let (is_copy, cursor) = linux_drag_affordance(hint, m.control, m.shift);
+        let (copies, cursor) = linux_drag_affordance(hint, m.control, m.shift);
         // (over another program only the name: what a drop does there is that program's to say, and "Move" was the last folder's here)
         let outside = cx.is_drag_outside_its_window();
-        let action = if is_copy { t!("Kopyala") } else { t!("Taşıma") };
         let label = if paths.len() == 1 {
             paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| paths[0].to_string_lossy().into_owned())
         } else {
@@ -18367,14 +18366,16 @@ impl Render for DragPill {
             .when(!outside, |d| {
                 // (GPUI takes a cursor only while painting; asked for in `render`, it ended a debug build on the first drag, #5326)
                 d.child(canvas(|_, _, _| {}, move |_, _, window, _| window.set_window_cursor_style(cursor)).absolute().size_0())
-                .child(
+            })
+            .when_some(copies.filter(|_| !outside), |d, is_copy| {
+                d.child(
                     div()
                         .px_1()
                         .rounded(px(3.))
                         .bg(if is_copy { p.accent.opacity(0.22) } else { p.hover })
                         .text_color(if is_copy { p.accent } else { p.text_secondary })
                         .font_weight(FontWeight::MEDIUM)
-                        .child(action),
+                        .child(if is_copy { t!("Kopyala") } else { t!("Taşıma") }),
                 )
             })
             .child(label)
@@ -18382,21 +18383,16 @@ impl Render for DragPill {
     }
 }
 
-/// Resolves the live Linux drag pill label (`is_copy`) and cursor style from the hovered target's hint and held keys (#5326).
+/// What the label of a Linux drag says (`Some(true)` a copy, `Some(false)` a move, `None` where a drop does nothing) and the cursor,
+/// from the hovered target's hint and the held keys (#5326).
 #[cfg(target_os = "linux")]
-fn linux_drag_affordance(hint: u32, ctrl: bool, shift: bool) -> (bool, CursorStyle) {
-    use gpui_platform_windows::dnd_hint::{COPY, LINK, MOVE, NONE};
-    if ctrl && !shift {
-        return (true, CursorStyle::DragCopy);
-    }
-    if shift && !ctrl {
-        return (false, CursorStyle::ClosedHand);
-    }
-    match hint {
-        COPY => (true, CursorStyle::DragCopy),
-        LINK => (false, CursorStyle::DragLink),
-        MOVE | NONE => (false, CursorStyle::ClosedHand),
-        _ => (false, CursorStyle::ClosedHand),
+fn linux_drag_affordance(hint: u32, ctrl: bool, shift: bool) -> (Option<bool>, CursorStyle) {
+    use gpui_platform_windows::dnd_hint::{COPY, COPY_ONLY_ASKED, LINK, MOVE};
+    match (hint, ctrl && !shift, shift && !ctrl) {
+        (COPY | MOVE | COPY_ONLY_ASKED, true, _) | (COPY, _, false) => (Some(true), CursorStyle::DragCopy),
+        (COPY | MOVE, ..) => (Some(false), CursorStyle::ClosedHand),
+        (LINK, ..) => (None, CursorStyle::DragLink),
+        _ => (None, CursorStyle::ClosedHand),
     }
 }
 
@@ -18432,6 +18428,18 @@ pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, _dir: Pat
     el
 }
 
+/// Forgets what the last drop target said, at each move of a drag over `el`.
+#[cfg(target_os = "linux")]
+pub(crate) fn file_drag_clears_hint(el: Stateful<Div>) -> Stateful<Div> {
+    el.on_drag_move::<ExternalPaths>(|_, _, _| gpui_platform_windows::dnd_hint::clear())
+        .on_drag_move::<DragOut>(|_, _, _| gpui_platform_windows::dnd_hint::clear())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn file_drag_clears_hint(el: Stateful<Div>) -> Stateful<Div> {
+    el
+}
+
 #[cfg(target_os = "linux")]
 fn internal_pane_drop(el: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<Div> {
     el.on_drag_move::<DragOut>(cx.listener(|this, ev: &DragMoveEvent<DragOut>, window, cx| {
@@ -18462,13 +18470,37 @@ mod linux_drag_tests {
 
     #[test]
     fn linux_drag_affordance_matches_move_by_default_and_copy_with_ctrl() {
-        use crate::gpui_platform_windows::dnd_hint::{COPY, LINK, MOVE, NONE};
-        assert_eq!(linux_drag_affordance(MOVE, false, false), (false, CursorStyle::ClosedHand));
-        assert_eq!(linux_drag_affordance(NONE, false, false), (false, CursorStyle::ClosedHand));
-        assert_eq!(linux_drag_affordance(MOVE, true, false), (true, CursorStyle::DragCopy));
-        assert_eq!(linux_drag_affordance(COPY, false, false), (true, CursorStyle::DragCopy));
-        assert_eq!(linux_drag_affordance(COPY, false, true), (false, CursorStyle::ClosedHand));
-        assert_eq!(linux_drag_affordance(LINK, false, false), (false, CursorStyle::DragLink));
+        use crate::gpui_platform_windows::dnd_hint::{COPY, MOVE};
+        assert_eq!(linux_drag_affordance(MOVE, false, false), (Some(false), CursorStyle::ClosedHand));
+        assert_eq!(linux_drag_affordance(MOVE, true, false), (Some(true), CursorStyle::DragCopy));
+        assert_eq!(linux_drag_affordance(COPY, false, false), (Some(true), CursorStyle::DragCopy));
+        assert_eq!(linux_drag_affordance(COPY, false, true), (Some(false), CursorStyle::ClosedHand));
+    }
+
+    #[test]
+    fn the_label_names_no_action_where_a_drop_does_nothing() {
+        use crate::gpui_platform_windows::dnd_hint::{COPY_ONLY_ASKED, LINK, NONE};
+        for (ctrl, shift) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(linux_drag_affordance(NONE, ctrl, shift).0, None);
+            assert_eq!(linux_drag_affordance(LINK, ctrl, shift), (None, CursorStyle::DragLink));
+        }
+        // the files' own folder: only Ctrl does something there
+        assert_eq!(linux_drag_affordance(COPY_ONLY_ASKED, false, false).0, None);
+        assert_eq!(linux_drag_affordance(COPY_ONLY_ASKED, false, true).0, None);
+        assert_eq!(linux_drag_affordance(COPY_ONLY_ASKED, true, false), (Some(true), CursorStyle::DragCopy));
+    }
+
+    #[test]
+    fn a_folder_says_what_a_drop_on_it_does() {
+        use super::linux_drop_hint;
+        use crate::gpui_platform_windows::dnd_hint::{COPY_ONLY_ASKED, NONE};
+        use std::path::{Path, PathBuf};
+        let file = [PathBuf::from("/data/a.txt")];
+        let folder = [PathBuf::from("/data/sub")];
+        assert_eq!(linux_drop_hint(&file, Path::new("/data")), Some(COPY_ONLY_ASKED), "its own folder");
+        assert_eq!(linux_drop_hint(&folder, Path::new("/data/sub")), Some(NONE), "itself");
+        assert_eq!(linux_drop_hint(&folder, Path::new("/data/sub/deeper")), Some(NONE), "a folder in itself");
+        assert_eq!(linux_drop_hint(&file, Path::new("/data/sub")), None, "a move or a copy, by the drive");
     }
 }
 
@@ -18625,12 +18657,29 @@ pub(crate) fn show_drop_effect_with_keys(paths: &[PathBuf], dir: &std::path::Pat
     };
     #[cfg(not(windows))]
     let (ctrl, shift) = (modifiers.control, modifiers.shift);
+    #[cfg(target_os = "linux")]
+    if let Some(hint) = linux_drop_hint(paths, dir) {
+        return gpui_platform_windows::dnd_hint::set(hint);
+    }
     let t = rf_win::dnd::default_transfer(paths, dir, ctrl, shift);
     log::debug!("drag over {}: {t:?} ({} item(s), the first {:?})", dir.display(), paths.len(), paths.first());
     gpui_platform_windows::dnd_hint::set(match t {
         rf_win::fileops::Transfer::Move => gpui_platform_windows::dnd_hint::MOVE,
         rf_win::fileops::Transfer::Copy => gpui_platform_windows::dnd_hint::COPY,
     });
+}
+
+/// The hint for a folder where a drop does nothing, or only a copy asked for with Ctrl (the files' own folder). `None` elsewhere.
+#[cfg(target_os = "linux")]
+fn linux_drop_hint(paths: &[PathBuf], dir: &std::path::Path) -> Option<u32> {
+    use rf_win::{dnd::is_invalid_drop_as, fileops::Transfer};
+    if is_invalid_drop_as(paths, dir, Transfer::Copy) {
+        Some(gpui_platform_windows::dnd_hint::NONE)
+    } else if is_invalid_drop_as(paths, dir, Transfer::Move) {
+        Some(gpui_platform_windows::dnd_hint::COPY_ONLY_ASKED)
+    } else {
+        None
+    }
 }
 
 /// [`show_drop_effect_with_keys`] as a drag-move listener of a drop target, for the moves over it.

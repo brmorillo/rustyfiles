@@ -14,6 +14,8 @@ pub mod gpui_platform_windows {
         pub const COPY: u32 = 1;
         pub const MOVE: u32 = 2;
         pub const LINK: u32 = 4;
+        /// (Linux only) Nothing, unless Ctrl asks for a copy: the files' own folder.
+        pub const COPY_ONLY_ASKED: u32 = 8;
         static CURRENT: AtomicU32 = AtomicU32::new(NONE);
         pub fn allowed() -> u32 { COPY | MOVE }
         pub fn set(hint: u32) { CURRENT.store(hint, Ordering::Relaxed); }

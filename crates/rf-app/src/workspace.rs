@@ -15054,6 +15054,8 @@ impl Render for Workspace {
         let mut menu = crate::fluent_menu::current(window, cx);
         let workspace = v_flex()
             .id("workspace")
+            // (heard before the drop targets in it: where the pointer is over none, the dragged file's label names no action, #5326)
+            .map(crate::folder_view::file_drag_clears_hint)
             // Release at the workspace level so navigation, redraws and focus changes
             // between the filter and list do not lose the press state.
             .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| this.parent_backspace.release(&ev.keystroke)))
