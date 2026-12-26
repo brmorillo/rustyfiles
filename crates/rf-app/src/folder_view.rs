@@ -18219,7 +18219,9 @@ mod same_type_tests {
 /// `spring`: the view that opens the folder when files rest on it (`spring_load`, Settings); `None` where a folder row is not a place
 /// to go to (the Miller columns, where a folder is a selection of its column).
 fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palette, spring: Option<WeakEntity<FolderView>>) -> Stateful<Div> {
-    let program = !is_dir && crate::program_launch::accepts_program(&target);
+    // (Windows starts a program with the files dropped on it, by its extension. Elsewhere an .exe or .bat is a file like any other:
+    // it was offered a copy, and the drop ended in "Program not found", #5326)
+    let program = cfg!(windows) && !is_dir && crate::program_launch::accepts_program(&target);
     if !is_dir && !program && !crate::program_launch::takes_drops(&target) {
         return row;
     }
@@ -18293,7 +18295,7 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
             }
         }
     })
-    .map(|d| internal_item_drop(d, target, is_dir, program, color, border))
+    .when(is_dir, |d| internal_dir_drop(d, target, color, border))
 }
 
 /// Files let go on the folder `view` shows: what arrives is selected, as after a paste (issue 6096), if the view still shows that
@@ -18427,59 +18429,6 @@ pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, dir: Path
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, _dir: PathBuf, _bg: Hsla, _border: Hsla) -> E {
-    el
-}
-
-#[cfg(target_os = "linux")]
-fn internal_item_drop(el: Stateful<Div>, target: PathBuf, is_dir: bool, program: bool, bg: Hsla, border: Hsla) -> Stateful<Div> {
-    let over_target = target.clone();
-    let move_target = target.clone();
-    let can_target = target.clone();
-    el.drag_over::<DragOut>(move |s, d, _, _| {
-        if valid_item_drop(d.paths(), &over_target, is_dir) {
-            s.bg(bg).border_1().border_color(border)
-        } else {
-            s
-        }
-    })
-    .on_drag_move::<DragOut>(move |ev, window, cx| {
-        if ev.bounds.contains(&ev.event.position) {
-            if is_dir {
-                show_drop_effect_with_keys(ev.drag(cx).paths(), &move_target, window.modifiers());
-            } else {
-                gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
-            }
-        }
-    })
-    .can_drop(move |value, _, _| {
-        value.downcast_ref::<DragOut>()
-            .map_or(true, |d| valid_item_drop(d.paths(), &can_target, is_dir))
-    })
-    .on_drop(move |d: &DragOut, window, cx| {
-        let paths = d.paths().to_vec();
-        if !valid_item_drop(&paths, &target, is_dir) {
-            return;
-        }
-        if is_dir {
-            crate::workspace::drop_paths(paths, target.clone(), window, cx);
-        } else if crate::archive_view::dropped_from_inside(&paths) {
-            // (a program is given files it can open, not paths inside an archive)
-            let (target, window) = (target.clone(), window.window_handle());
-            crate::archive_view::extract_dropped(cx, paths, move |real, cx| {
-                let _ = window.update(cx, |_, window, cx| {
-                    if program { crate::ops::drop_on_program(target, real, window, cx) } else { crate::ops::drop_on_handler(target, real, window, cx) }
-                });
-            });
-        } else if program {
-            crate::ops::drop_on_program(target.clone(), paths, window, cx);
-        } else {
-            crate::ops::drop_on_handler(target.clone(), paths, window, cx);
-        }
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn internal_item_drop(el: Stateful<Div>, _target: PathBuf, _is_dir: bool, _program: bool, _bg: Hsla, _border: Hsla) -> Stateful<Div> {
     el
 }
 
