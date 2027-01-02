@@ -7400,14 +7400,9 @@ impl Workspace {
                         this.move_tab(d.ix, i, window, cx)
                     }))
                     .when_some(tab_dir, |d, dir| {
-                        let d = d
-                            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
+                        d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                            .on_drop({
-                                let dir = dir.clone();
-                                move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx)
-                            });
-                        crate::folder_view::internal_dir_drop(d, dir, drop_bg, accent)
+                            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx))
                     });
             let item: AnyElement = match anim {
                 // grows from a compact width to its full size, contents fading in
@@ -8062,14 +8057,9 @@ impl Workspace {
                 this.move_tab(d.ix, i, window, cx)
             }))
             .when_some(tab_dir, |d, dir| {
-                let d = d
-                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
+                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                     .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                    .on_drop({
-                        let dir = dir.clone();
-                        move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx)
-                    });
-                crate::folder_view::internal_dir_drop(d, dir, drop_bg, accent)
+                    .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx))
             })
             .into_any_element()
     }
@@ -10245,11 +10235,7 @@ impl Workspace {
                                     crate::spring_load::hover(slot, &spring_dir, ev, ev.bounds.contains(&ev.event.position), window, cx, &open);
                                 })
                             })
-                            .on_drop({
-                                let dir = dir.clone();
-                                move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx)
-                            })
-                            .map(|d| crate::folder_view::internal_dir_drop(d, dir, drop_bg, accent))
+                            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx))
                     })
                     // a folder of the path is a place like the sidebar's: the middle button opens it in a tab of its own and the
                     // right one shows the same menu (issue 331)
@@ -10886,7 +10872,6 @@ impl Workspace {
                             crate::spring_load::hover(slot, &spring_dir, ev, inside, window, cx, &open);
                         }
                     })
-                    .map(|d| crate::folder_view::internal_dir_drop(d, dir, drop_bg, drop_border))
             })
             .when_some(pin_dir, |d, row| {
                 let over = row.clone();
@@ -13270,12 +13255,6 @@ pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, window: &Window, 
 /// folder is read again, since nothing watches it, and a folder on screen selects the items (issue 6096).
 pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, window: &Window, cx: &mut App, after: impl FnOnce(Vec<PathBuf>, &mut App) + 'static) {
     drop_paths_then(paths.paths().to_vec(), dest, window, cx, after);
-}
-
-/// Drops a list of local paths into `dest` using the live keyboard modifiers (Ctrl copies, Shift moves; #5326).
-#[cfg(target_os = "linux")]
-pub(crate) fn drop_paths(sources: Vec<PathBuf>, dest: PathBuf, window: &Window, cx: &mut App) {
-    drop_paths_then(sources, dest, window, cx, |_, _| {});
 }
 
 fn drop_paths_then(sources: Vec<PathBuf>, dest: PathBuf, window: &Window, cx: &mut App, after: impl FnOnce(Vec<PathBuf>, &mut App) + 'static) {

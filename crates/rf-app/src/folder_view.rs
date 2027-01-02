@@ -13077,7 +13077,6 @@ impl FolderView {
                             });
                         }
                     }))
-                    .map(|d| internal_pane_drop(d, cx))
                     .children(parent_row)
                     .child(body)
                     // (after the list, so over it: drawn before it the box was hidden behind the items' fills and pictures, issue 5551)
@@ -15724,15 +15723,11 @@ fn static_column(
             if valid_item_drop(paths.paths(), &over_dir, true) { s.bg(drop_color).border_1().border_color(drop_border) } else { s }
         })
         .on_drag_move::<ExternalPaths>(drop_effect_over(hint_dir))
-        .on_drop({
-            let drop_dir = drop_dir.clone();
-            move |paths: &ExternalPaths, window, cx| {
-                if valid_item_drop(paths.paths(), &drop_dir, true) {
-                    drop_and_select(drop_view.downgrade(), paths, drop_dir.clone(), window, cx);
-                }
+        .on_drop(move |paths: &ExternalPaths, window, cx| {
+            if valid_item_drop(paths.paths(), &drop_dir, true) {
+                drop_and_select(drop_view.downgrade(), paths, drop_dir.clone(), window, cx);
             }
         })
-        .map(|d| internal_dir_drop(d, drop_dir, drop_color, drop_border))
         // the same thin scrollbar as the other layouts (issue 560: "add scroll bar on the column view list")
         .relative()
         .child(body)
@@ -18295,7 +18290,6 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
             }
         }
     })
-    .when(is_dir, |d| internal_dir_drop(d, target, color, border))
 }
 
 /// Files let go on the folder `view` shows: what arrives is selected, as after a paste (issue 6096), if the view still shows that
@@ -18317,18 +18311,6 @@ fn valid_item_drop(sources: &[PathBuf], target: &std::path::Path, is_dir: bool) 
         !rf_win::dnd::is_invalid_drop(sources, target)
     } else {
         !sources.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
-    }
-}
-
-/// What a drag of files carries inside the program on Linux (`FolderView::start_file_drag`): the files as they were when it began, so
-/// a listing that changes meanwhile does not change what is dropped (#5326).
-#[cfg(target_os = "linux")]
-pub(crate) struct DragOut(std::sync::Arc<[PathBuf]>);
-
-#[cfg(target_os = "linux")]
-impl DragOut {
-    pub(crate) fn paths(&self) -> &[PathBuf] {
-        &self.0
     }
 }
 
@@ -18407,70 +18389,14 @@ fn linux_drag_affordance(hint: u32, ctrl: bool, shift: bool) -> (Option<bool>, C
     }
 }
 
-/// Lets a folder/tab/sidebar drop target accept internal Linux [`DragOut`] drags in addition to [`ExternalPaths`] (#5326).
-#[cfg(target_os = "linux")]
-pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, dir: PathBuf, bg: Hsla, border: Hsla) -> E {
-    let over_dir = dir.clone();
-    let move_dir = dir.clone();
-    let can_dir = dir.clone();
-    el.drag_over::<DragOut>(move |s, d, _, _| {
-        if valid_item_drop(d.paths(), &over_dir, true) {
-            s.bg(bg).border_1().border_color(border)
-        } else {
-            s
-        }
-    })
-    .on_drag_move::<DragOut>(move |ev, window, cx| {
-        if ev.bounds.contains(&ev.event.position) {
-            show_drop_effect_with_keys(ev.drag(cx).paths(), &move_dir, window.modifiers());
-        }
-    })
-    .can_drop(move |value, _, _| {
-        value.downcast_ref::<DragOut>()
-            .map_or(true, |d| valid_item_drop(d.paths(), &can_dir, true))
-    })
-    .on_drop(move |d: &DragOut, window, cx| {
-        crate::workspace::drop_paths(d.paths().to_vec(), dir.clone(), window, cx);
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, _dir: PathBuf, _bg: Hsla, _border: Hsla) -> E {
-    el
-}
-
 /// Forgets what the last drop target said, at each move of a drag over `el`.
 #[cfg(target_os = "linux")]
 pub(crate) fn file_drag_clears_hint(el: Stateful<Div>) -> Stateful<Div> {
     el.on_drag_move::<ExternalPaths>(|_, _, _| gpui_platform_windows::dnd_hint::clear())
-        .on_drag_move::<DragOut>(|_, _, _| gpui_platform_windows::dnd_hint::clear())
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn file_drag_clears_hint(el: Stateful<Div>) -> Stateful<Div> {
-    el
-}
-
-#[cfg(target_os = "linux")]
-fn internal_pane_drop(el: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<Div> {
-    el.on_drag_move::<DragOut>(cx.listener(|this, ev: &DragMoveEvent<DragOut>, window, cx| {
-        if ev.bounds.contains(&ev.event.position)
-            && let Some(dir) = this.current_dir()
-        {
-            show_drop_effect_with_keys(ev.drag(cx).paths(), &dir, window.modifiers());
-        }
-    }))
-    .on_drop(cx.listener(|this, d: &DragOut, window, cx| {
-        this.drag_edge = None;
-        this.ring.end();
-        if let Some(dir) = this.current_dir() {
-            crate::workspace::drop_paths(d.paths().to_vec(), dir, window, cx);
-        }
-    }))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn internal_pane_drop(el: Stateful<Div>, _cx: &Context<FolderView>) -> Stateful<Div> {
     el
 }
 
