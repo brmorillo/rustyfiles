@@ -18542,7 +18542,7 @@ impl FolderView {
         let files = cx.entity().downgrade();
         cx.start_drag(
             window,
-            DragOut(paths),
+            ExternalPaths(paths.iter().cloned().collect()),
             pill,
             // (below and to the right of the pointer, which would otherwise cover the name)
             point(px(-14.), px(-18.)),
